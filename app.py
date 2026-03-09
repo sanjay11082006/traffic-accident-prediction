@@ -23,7 +23,7 @@ model = load_model()
 df = load_dataset()
 
 # Feature columns expected by the model
-feature_columns = [c for c in df.columns if c != 'AccidentOccurred']
+feature_columns = [c for c in df.columns if c != 'HighAccidentState']
 
 # Identify state dummy columns (created by get_dummies)
 state_prefix = "State/UT/City_"
@@ -52,7 +52,7 @@ if mode == "Pick sample from dataset (recommended)":
     sample_count = st.slider("Number of example rows to show", min_value=5, max_value=100, value=20, step=5)
     st.dataframe(df.head(sample_count))
     idx = st.number_input("Enter row index (0-based) from above to pick for prediction", min_value=0, max_value=len(df)-1, value=0)
-    input_row = df.drop(columns=['AccidentOccurred'], errors='ignore').iloc[[int(idx)]]
+    input_row = df.drop(columns=['HighAccidentState'], errors='ignore').iloc[[int(idx)]]
     st.write("Selected input (features):")
     st.dataframe(input_row.T)
 # -------------------------
@@ -169,8 +169,8 @@ elif mode == "Upload single-row CSV":
     uploaded_file = st.file_uploader("Upload CSV", type=["csv"])
     if uploaded_file is not None:
         uploaded_df = pd.read_csv(uploaded_file)
-        if 'AccidentOccurred' in uploaded_df.columns:
-            uploaded_df = uploaded_df.drop(columns=['AccidentOccurred'])
+        if 'HighAccidentState' in uploaded_df.columns:
+            uploaded_df = uploaded_df.drop(columns=['HighAccidentState'])
         missing = [c for c in feature_columns if c not in uploaded_df.columns]
         extra = [c for c in uploaded_df.columns if c not in feature_columns]
         if missing:
@@ -232,39 +232,21 @@ elif mode == "Manual input (form)":
     if submitted:
         # Build a zero-filled dict for all feature columns
         input_dict = {c: 0 for c in feature_columns}
-        # Fill detected numeric columns
-        if road_cases_col:
-            input_dict[road_cases_col] = road_cases_val
-        if rail_cases_col:
-            input_dict[rail_cases_col] = rail_cases_val
-        if rail_cross_cases_col:
-            input_dict[rail_cross_cases_col] = rail_cross_cases_val
-        if injured_col:
-            input_dict[injured_col] = injured_val
-        if died_col:
-            input_dict[died_col] = died_val
-
-        # Total cases column if present — attempt to set
-        total_cases_col = find_col_by_keywords(feature_columns, ["Total_Traffic_Accidents_-_Cases", "total_traffic_accidents", "total traffic accidents"])
-        if total_cases_col:
-            input_dict[total_cases_col] = input_dict.get(road_cases_col, 0) + input_dict.get(rail_cases_col, 0) + input_dict.get(rail_cross_cases_col, 0)
-
-        # AccidentIntensity (normalize by dataset max if present)
-        acc_int_col = find_col_by_keywords(feature_columns, ["accidentintensity", "accident_intensity"])
-        if acc_int_col and total_cases_col:
-            max_total = df[total_cases_col].max() if total_cases_col in df.columns else 1
-            input_dict[acc_int_col] = (input_dict[total_cases_col] / max_total) if max_total else 0
-
-        # Road_Railway_Ratio if present
+        
+        # We calculate our new ratio features from the basic counts provided
+        total_cases = road_cases_val + rail_cases_val + rail_cross_cases_val
+        
         rr_ratio_col = find_col_by_keywords(feature_columns, ["road_railway_ratio", "roadrailway"])
         if rr_ratio_col:
-            input_dict[rr_ratio_col] = input_dict.get(road_cases_col, 0) / (input_dict.get(rail_cases_col, 0) + 1)
-
-        # HighAccidentState if present
-        high_col = find_col_by_keywords(feature_columns, ["highaccidentstate", "high_accident_state"])
-        if high_col and total_cases_col:
-            avg_val = df[total_cases_col].mean()
-            input_dict[high_col] = 1 if input_dict[total_cases_col] > avg_val else 0
+            input_dict[rr_ratio_col] = road_cases_val / (rail_cases_val + 1)
+            
+        inj_ratio_col = find_col_by_keywords(feature_columns, ["injury_to_cases_ratio"])
+        if inj_ratio_col:
+            input_dict[inj_ratio_col] = injured_val / (total_cases + 1)
+            
+        death_ratio_col = find_col_by_keywords(feature_columns, ["death_to_cases_ratio"])
+        if death_ratio_col:
+            input_dict[death_ratio_col] = died_val / (total_cases + 1)
 
         # Set selected state dummy to 1
         if selected_state != "(none)" and state_cols:
@@ -297,9 +279,13 @@ if input_row is not None:
             if hasattr(model, "predict_proba"):
                 prob = model.predict_proba(input_row_num)[:, 1]
             pred = model.predict(input_row_num)
-            st.success(f"Prediction: **{int(pred[0])}**  (1 = Accident occurred, 0 = No accident)")
+            if int(pred[0]) == 1:
+                st.error("Prediction: **HIGH RISK STATE** (Above average accidents expected)")
+            else:
+                st.success("Prediction: **LOWER RISK STATE** (Below average accidents expected)")
+
             if prob is not None:
-                st.info(f"Predicted probability of accident: **{prob[0]:.3f}**")
+                st.info(f"Predicted probability of being High Risk: **{prob[0]:.3f}**")
             # Feature importances if model exposes them
             if hasattr(model, "feature_importances_"):
                 importances = model.feature_importances_
